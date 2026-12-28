@@ -3,12 +3,11 @@ name = "claudion4saudi"
 authors = [
     { name = "Claudion", email = "support@ERPGulf.com"}
 ]
-description = "Claudion4Saudi"
+description = "ZATCA advance payment invoices and partial invoices for ERPNext"
 requires-python = ">=3.10"
 readme = "README.md"
 dynamic = ["version"]
 dependencies = [
-     "geoip2"
     # "frappe~=15.0.0" # Installed and managed by bench.
 ]
 

@@ -1,41 +1,29 @@
 app_name = "claudion4saudi"
 app_title = "Claudion4Saudi"
 app_publisher = "Claudion"
-app_description = "Claudion4Saudi"
+app_description = "ZATCA advance payment invoices (Advance Sales Invoice) and partial invoices for ERPNext"
 app_email = "support@ERPGulf.com"
 app_license = "mit"
 
-
-from frappe import _
 from . import __version__ as app_version
 
-
-app_include_css = "claudion4saudi.bundle.css"
-app_include_js = ["claudion4saudi.bundle.js"]
-
+# The ZATCA submission itself lives in zatca_erpgulf, which looks for this app by its
+# name ("claudion4saudi") before it handles advance payments. Do not rename the app.
 
 doctype_js = {
-    "Quotation": "claudion4saudi/custom/js/quotation.js",
     "Sales Order": [
-        "public/js/custom_sales_order.js",
-        "public/js/adv_sales_invoice.js",
+        "public/js/custom_sales_order.js",  # Create > Partial Invoice
+        "public/js/adv_sales_invoice.js",  # Create > Advance Sales Invoice
     ],
-    "Sales Invoice": ["public/js/custom_sales_invoice.js", "public/js/new_fetch.js"],
+    "Sales Invoice": [
+        "public/js/custom_sales_invoice.js",  # locks the items of a partial invoice
+        "public/js/new_fetch.js",  # Fetch Advance Sales Invoice button
+    ],
     "Advance Sales Invoice": [
         "public/js/zatca_button.js",
         "public/js/badge.js",
     ],
 }
-
-
-after_migrate = "claudion4saudi.migrate.after_migrate"
-
-
-# override_doctype_class = {
-#     # "ToDo": "custom_app.overrides.CustomToDo",
-#     "Sales Invoice": "claudion4saudi.advance_in_sales_invoice.CustomSalesInvoice",
-# }
-
 
 doc_events = {
     "Advance Sales Invoice": {
@@ -43,23 +31,6 @@ doc_events = {
     },
 }
 
-
-override_whitelisted_methods = {
-    # "frappe.core.doctype.user.user.switch_theme": "claudion4saudi.override.switch_theme",
-    # "erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry":
-    # "claudion4saudi.custom_payment_entry.custom_get_payment_entry"
-}
-
-# override_whitelisted_methods = {
-#     "erpnext.accounts.utils.update_reference_in_payment_entry": "claudion4saudi.advance_in_sales_invoice.update_reference_in_payment_entry"
-# }
-# test
-
 fixtures = [
     {"dt": "Custom Field", "filters": {"module": "Claudion4Saudi"}},
-    {"dt": "Property Setter", "filters": {"module": "Claudion4Saudi"}},
 ]
-
-# from claudion4saudi.patch import apply_monkey_patches
-
-# apply_monkey_patches()
