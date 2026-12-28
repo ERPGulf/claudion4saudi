@@ -61,8 +61,329 @@ from erpnext.controllers.accounts_controller import (
 )
 
 
-class AdvanceSalesInvoice(Document):
-	pass
+# Ledger posting, proportional amounts and order advance tracking are adapted from a
+# contribution by Usman (pull request #1 on ERPGulf/claudion4saudi).
+
+ADVANCE_ORDER_DOCTYPES = ("Sales Order",)
+
+
+class AdvanceSalesInvoice(AccountsController):
+	# ------------------------------------------------------------------ validate
+
+	def validate(self):
+		self.complete_tax_rows()
+		if self.get("references") and self.get("custom_item") and flt(self.paid_amount):
+			self.calculate_proportional_amounts()
+
+	# AccountsController is the base class because it builds ledger entries. Its print and
+	# save helpers are written for sales and purchase documents, so they are switched off.
+	def before_print(self, settings=None):
+		pass
+
+	def on_change(self):
+		pass
+
+	def complete_tax_rows(self):
+		"""Tax rows come from the Sales Order, where the type is usually "On Net Total".
+
+		The tax table of an advance invoice does not accept that type, and its
+		"Add or Deduct" column is mandatory.
+		"""
+		for tax in self.get("taxes") or []:
+			if tax.charge_type == "On Net Total":
+				tax.charge_type = "On Paid Amount"
+			if not tax.get("add_deduct_tax"):
+				tax.add_deduct_tax = "Add"
+
+	def get_sales_order_reference(self):
+		for ref in self.get("references") or []:
+			if ref.reference_doctype == "Sales Order" and ref.reference_name:
+				return ref
+		return None
+
+	def calculate_proportional_amounts(self):
+		"""Scale the order's items and tax to the amount received.
+
+		Paid Amount is the amount BEFORE tax. If the order is 1,000 + 150 VAT and the
+		customer pays 200 before tax, the invoice shows items 200, VAT 30, total 230.
+		"""
+		sales_order_ref = self.get_sales_order_reference()
+		if not sales_order_ref:
+			return
+		if not frappe.db.exists("Sales Order", sales_order_ref.reference_name):
+			return
+
+		sales_order = frappe.get_doc("Sales Order", sales_order_ref.reference_name)
+		order_total = flt(sales_order.total)  # items, before tax
+		if order_total <= 0:
+			return
+
+		precision = self.precision("paid_amount") or 2
+		paid_amount = flt(self.paid_amount, precision)
+		if paid_amount - order_total > 0.01:
+			frappe.throw(
+				_(
+					"Paid Amount is the amount before tax. It cannot be more than the total before tax of {0}, which is {1}."
+				).format(sales_order.name, frappe.format_value(order_total, {"fieldtype": "Currency"}))
+			)
+		ratio = paid_amount / order_total
+
+		# Items. Rows are matched to the order by item code, in order, so an item that
+		# appears twice in the order is matched row by row.
+		order_items = {}
+		for so_item in sales_order.items:
+			order_items.setdefault(so_item.item_code, []).append(so_item)
+
+		matched = []
+		for item in self.custom_item:
+			rows = order_items.get(item.item_code)
+			if not rows:
+				continue
+			so_item = rows.pop(0) if len(rows) > 1 else rows[0]
+			item.amount = flt(flt(so_item.amount) * ratio, precision)
+			item.net_amount = flt(flt(so_item.net_amount) * ratio, precision)
+			item.base_amount = flt(flt(so_item.base_amount) * ratio, precision)
+			matched.append(item)
+
+		# Rounding: the item amounts must add up to exactly the amount received.
+		if matched and len(matched) == len(self.custom_item):
+			difference = flt(paid_amount - sum(flt(i.amount) for i in matched), precision)
+			if difference and abs(difference) < 1:
+				last = matched[-1]
+				last.amount = flt(flt(last.amount) + difference, precision)
+				last.net_amount = flt(flt(last.net_amount) + difference, precision)
+				last.base_amount = flt(flt(last.base_amount) + difference, precision)
+
+		# Taxes, matched to the order's tax rows by account and position.
+		order_taxes = {f"{tax.account_head}_{idx}": tax for idx, tax in enumerate(sales_order.get("taxes") or [])}
+		for idx, tax in enumerate(self.get("taxes") or []):
+			so_tax = order_taxes.get(f"{tax.account_head}_{idx}")
+			if not so_tax:
+				continue
+			tax.tax_amount = flt(flt(so_tax.tax_amount) * ratio, precision)
+			tax.base_tax_amount = flt(flt(so_tax.base_tax_amount) * ratio, precision)
+			tax.total = flt(flt(so_tax.total) * ratio, precision)
+			tax.base_total = flt(flt(so_tax.base_total) * ratio, precision)
+			if so_tax.get("tax_amount_after_discount_amount"):
+				tax.tax_amount_after_discount_amount = flt(
+					flt(so_tax.tax_amount_after_discount_amount) * ratio, precision
+				)
+
+		total_tax = flt(sum(flt(tax.tax_amount) for tax in self.get("taxes") or []), precision)
+		grand_total = flt(paid_amount + total_tax, precision)
+
+		source_rate = flt(self.source_exchange_rate) or 1
+		target_rate = flt(self.target_exchange_rate) or 1
+
+		self.total = paid_amount
+		self.base_total = flt(paid_amount * source_rate, precision)
+		self.total_taxes_and_charges = total_tax
+		self.base_total_taxes_and_charges = flt(total_tax * source_rate, precision)
+		self.grand_total = grand_total
+
+		# The customer pays the amount before tax plus the tax.
+		self.base_paid_amount = flt(paid_amount * source_rate, precision)
+		self.received_amount = grand_total
+		self.base_received_amount = flt(grand_total * target_rate, precision)
+
+		sales_order_ref.allocated_amount = grand_total
+		self.total_allocated_amount = grand_total
+		self.base_total_allocated_amount = flt(grand_total * source_rate, precision)
+		self.unallocated_amount = 0
+		self.difference_amount = 0
+
+	# ------------------------------------------------------------ submit / cancel
+
+	def on_submit(self):
+		self.post_to_ledger()
+		self.set_status()
+
+	def on_cancel(self):
+		self.ignore_linked_doctypes = (
+			"GL Entry",
+			"Payment Ledger Entry",
+			"Advance Payment Ledger Entry",
+		)
+		self.reverse_ledger()
+		self.set_status()
+
+	def set_status(self, update=False, status=None, update_modified=True):
+		if self.docstatus == 2:
+			self.status = "Cancelled"
+		elif self.docstatus == 1:
+			self.status = "Submitted"
+		else:
+			self.status = "Draft"
+
+		self.db_set("status", self.status, update_modified=update_modified)
+
+	# --------------------------------------------------------------------- ledger
+
+	def get_advance_received_account(self):
+		"""The account advances are held in until the final invoice.
+
+		It is the company's "Default Advance Received Account". While that is empty this
+		document posts nothing to the ledger, which is how the app behaved before.
+		"""
+		return frappe.get_cached_value("Company", self.company, "default_advance_received_account")
+
+	def has_ledger_entries(self):
+		return bool(
+			frappe.db.exists(
+				"GL Entry", {"voucher_type": self.doctype, "voucher_no": self.name, "is_cancelled": 0}
+			)
+		)
+
+	def post_to_ledger(self):
+		advance_account = self.get_advance_received_account()
+		if not advance_account:
+			return
+
+		company_currency = erpnext.get_company_currency(self.company)
+		for currency in (self.paid_from_account_currency, self.paid_to_account_currency):
+			if currency and currency != company_currency:
+				frappe.throw(
+					_(
+						"Ledger entries for an Advance Sales Invoice are supported in the company currency ({0}) only."
+					).format(company_currency)
+				)
+
+		if flt(self.difference_amount):
+			frappe.throw(_("Difference Amount must be zero"))
+
+		self.make_advance_si_gl_entries(advance_account)
+		self.make_advance_payment_ledger_entries()
+		self.update_advance_paid()
+
+	def reverse_ledger(self):
+		if self.has_ledger_entries():
+			make_reverse_gl_entries(voucher_type=self.doctype, voucher_no=self.name)
+
+		if frappe.db.exists(
+			"Advance Payment Ledger Entry", {"voucher_type": self.doctype, "voucher_no": self.name}
+		):
+			self.make_advance_payment_ledger_entries(cancel=True)
+			self.update_advance_paid()
+
+	def make_advance_si_gl_entries(self, advance_account):
+		"""Ledger entries on submit.
+
+		    Bank or cash             debit    amount received (before tax + tax)
+		    Advance received         credit   amount before tax, against the Sales Order
+		    VAT                      credit   tax
+		"""
+		precision = self.precision("paid_amount") or 2
+		received = flt(self.received_amount, precision)
+		if received <= 0:
+			frappe.throw(_("Received Amount must be greater than zero"))
+
+		sales_order_ref = self.get_sales_order_reference()
+		gl_entries = []
+		total_tax = 0.0
+
+		for tax in self.get("taxes") or []:
+			tax_amount = flt(tax.tax_amount, precision)
+			if tax_amount <= 0 or tax.get("add_deduct_tax") == "Deduct":
+				continue
+			total_tax += tax_amount
+			gl_entries.append(
+				self.get_gl_dict(
+					{
+						"account": tax.account_head,
+						"against": self.paid_to,
+						"credit": tax_amount,
+						"credit_in_account_currency": tax_amount,
+						"cost_center": tax.get("cost_center") or self.cost_center,
+					},
+					item=tax,
+				)
+			)
+
+		# What is left after tax is the advance itself, so the entries always balance.
+		advance_amount = flt(received - total_tax, precision)
+		if advance_amount <= 0:
+			frappe.throw(_("Tax cannot be more than the amount received"))
+
+		advance_entry = self.get_gl_dict(
+			{
+				"account": advance_account,
+				"party_type": self.party_type,
+				"party": self.party,
+				"against": self.paid_to,
+				"credit": advance_amount,
+				"credit_in_account_currency": advance_amount,
+				"cost_center": self.cost_center,
+			},
+			item=self,
+		)
+		if sales_order_ref:
+			advance_entry.update(
+				{
+					"against_voucher_type": "Sales Order",
+					"against_voucher": sales_order_ref.reference_name,
+				}
+			)
+		gl_entries.append(advance_entry)
+
+		gl_entries.insert(
+			0,
+			self.get_gl_dict(
+				{
+					"account": self.paid_to,
+					"against": self.party,
+					"debit": received,
+					"debit_in_account_currency": received,
+					"cost_center": self.cost_center,
+				},
+				item=self,
+			),
+		)
+
+		make_gl_entries(gl_entries)
+
+	def make_advance_payment_ledger_entries(self, cancel=False):
+		"""Lets the Sales Order show the advance in its Advance Paid."""
+		company_currency = erpnext.get_company_currency(self.company)
+		currency = self.paid_from_account_currency or company_currency
+		meta = frappe.get_meta("Advance Payment Ledger Entry")
+
+		for ref in self.get("references") or []:
+			if ref.reference_doctype not in ADVANCE_ORDER_DOCTYPES or not flt(ref.allocated_amount):
+				continue
+
+			amount = flt(ref.allocated_amount) * (-1 if cancel else 1)
+			doc = frappe.new_doc("Advance Payment Ledger Entry")
+			doc.company = self.company
+			doc.voucher_type = self.doctype
+			doc.voucher_no = self.name
+			doc.against_voucher_type = ref.reference_doctype
+			doc.against_voucher_no = ref.reference_name
+			doc.amount = amount
+			doc.currency = currency
+			doc.event = "Cancel" if cancel else "Submit"
+			if meta.has_field("base_amount"):
+				doc.base_amount = amount
+			if meta.has_field("exchange_rate"):
+				doc.exchange_rate = 1
+			doc.flags.ignore_permissions = 1
+			doc.save()
+
+	def update_advance_paid(self):
+		for ref in self.get("references") or []:
+			if flt(ref.allocated_amount) and ref.reference_doctype in ADVANCE_ORDER_DOCTYPES:
+				frappe.get_doc(ref.reference_doctype, ref.reference_name, for_update=True).set_total_advance_paid()
+
+	def get_exchange_rate(self):
+		return self.source_exchange_rate if self.payment_type == "Receive" else self.target_exchange_rate
+
+	def get_value_in_transaction_currency(self, account_currency, gl_dict, field):
+		# The base method divides by a conversion rate field this document does not have.
+		company_currency = erpnext.get_company_currency(self.company)
+		conversion_rate = self.target_exchange_rate
+		if self.paid_from_account_currency != company_currency:
+			conversion_rate = self.source_exchange_rate
+
+		return flt(gl_dict.get(field, 0) / (flt(conversion_rate) or 1))
 
 # 	def __init__(self, *args, **kwargs):
 # 		super().__init__(*args, **kwargs)

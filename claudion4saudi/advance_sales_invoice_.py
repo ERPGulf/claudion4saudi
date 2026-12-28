@@ -85,9 +85,8 @@ def get_payment_entry(
     pe.party = doc.get("customer")
     pe.contact_person = doc.get("contact_person")
     pe.contact_email = doc.get("contact_email")
-    pe.total = doc.get("total")
-    pe.grand_total = doc.get("grand_total")
-    pe.base_total = doc.get("base_total")
+    # total, base_total and grand_total are set further down, once the amount received
+    # and the tax on it are known.
     if hasattr(pe, "ensure_supplier_is_not_blocked"):
         pe.ensure_supplier_is_not_blocked()        
 
@@ -97,7 +96,13 @@ def get_payment_entry(
         party_account_currency if payment_type == "Receive" else bank.account_currency
     )
     pe.paid_to_account_currency = party_account_currency if payment_type == "Pay" else bank.account_currency
-    pe.paid_amount = paid_amount
+    # Paid Amount is the amount BEFORE tax. It starts as the order's total before tax and
+    # the user lowers it for a part advance. Adapted from a contribution by Usman
+    # (pull request #1 on ERPGulf/claudion4saudi).
+    pe.paid_amount = flt(doc.total)
+    order_total = flt(doc.total)
+    proportion_ratio = flt(pe.paid_amount) / order_total if order_total > 0 else 1.0
+    proportional_total_taxes = flt(doc.get("total_taxes_and_charges")) * proportion_ratio
     pe.received_amount = received_amount
     pe.letter_head = doc.get("letter_head")
     pe.bank_account = frappe.db.get_value("Bank Account", {"is_company_account": 1, "is_default": 1}, "name")
@@ -122,7 +127,8 @@ def get_payment_entry(
             "total_amount": financial_details.get("total_amount"),
             "outstanding_amount": financial_details.get("outstanding_amount"),
             "exchange_rate": financial_details.get("exchange_rate"),
-            "allocated_amount": paid_amount,
+            # what the customer actually pays: the amount before tax plus the tax
+            "allocated_amount": flt(pe.paid_amount) + proportional_total_taxes,
             "bill_no": financial_details.get("bill_no"),
             "due_date": financial_details.get("due_date"),
             "account_type": financial_details.get("account_type"),
@@ -142,40 +148,52 @@ def get_payment_entry(
             "delivery_date": item.delivery_date,
             "qty": item.qty,
             "rate": item.rate,
-            "amount": item.amount,
+            "amount": flt(item.amount) * proportion_ratio,
             "actual_qty": item.actual_qty,
             "item_tax_template": item.item_tax_template,
-            "net_amount": item.net_amount,
+            "net_amount": flt(item.net_amount) * proportion_ratio,
             "uom": item.uom,
-            "base_amount": item.base_amount,
+            "base_amount": flt(item.base_amount) * proportion_ratio,
         })
 
     if not pe.get("taxes"):
         pe.set("taxes", [])
 
-    for tax in doc.get("taxes"):
+    for tax in doc.get("taxes") or []:
         new_tax = pe.append("taxes", {
-            "charge_type": tax.charge_type,
+            # "On Net Total" is not accepted in the tax table of an advance invoice
+            "charge_type": "On Paid Amount" if tax.charge_type == "On Net Total" else tax.charge_type,
             "account_head": tax.account_head,
             "description": tax.description,
+            "cost_center": tax.get("cost_center"),
             "rate": tax.rate,
-            "tax_amount": tax.tax_amount,
-            "included_in_paid_amount": tax.included_in_paid_amount,
-            "total": tax.total,
-            "base_total": tax.base_total,
-            "base_tax_amount": tax.base_tax_amount,
-            "tax_amount_after_discount_amount": tax.tax_amount_after_discount_amount,
+            "tax_amount": flt(tax.tax_amount) * proportion_ratio,
+            # the tax is added on top of Paid Amount, not included in it
+            "included_in_paid_amount": 0,
+            "add_deduct_tax": "Add",
+            "total": flt(tax.total) * proportion_ratio,
+            "base_total": flt(tax.base_total) * proportion_ratio,
+            "base_tax_amount": flt(tax.base_tax_amount) * proportion_ratio,
+            "tax_amount_after_discount_amount": flt(tax.get("tax_amount_after_discount_amount")) * proportion_ratio,
         })
-    pe.total_taxes_and_charges = doc.get("total_taxes_and_charges")
-    if doc.get("taxes") and hasattr(tax, "item_wise_tax_detail"):
-        new_tax.item_wise_tax_detail = tax.item_wise_tax_detail
-    pe.unallocated_amount = max(0, paid_amount - grand_total)
+        if tax.get("item_wise_tax_detail"):
+            new_tax.item_wise_tax_detail = tax.item_wise_tax_detail
+    pe.total_taxes_and_charges = proportional_total_taxes
+    pe.unallocated_amount = 0
 
     if party_account and bank:
-        pe.db_set("company_currency", frappe.get_cached_value("Company", pe.company, "default_currency"))
-
         pe.set_exchange_rate(ref_doc=doc)
         pe.set_amounts()
+
+    # Set after set_amounts(), which works these out the Payment Entry way.
+    pe.total = flt(pe.paid_amount)
+    pe.base_total = flt(pe.paid_amount)
+    pe.grand_total = flt(pe.paid_amount) + proportional_total_taxes
+    pe.received_amount = pe.grand_total
+    pe.base_received_amount = pe.grand_total
+    pe.total_allocated_amount = pe.grand_total
+    pe.unallocated_amount = 0
+    pe.difference_amount = 0
 
     if not created_from_payment_request:
         allocate_open_payment_requests_to_references(pe.references, pe.precision("paid_amount"))

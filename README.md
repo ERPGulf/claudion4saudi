@@ -16,9 +16,10 @@ if you are coming from version 1.
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [How to use it](#how-to-use-it)
-- [Known limitation](#known-limitation)
+- [Ledger entries](#ledger-entries)
 - [Upgrading from version 1](#upgrading-from-version-1)
 - [What changed in version 2](#what-changed-in-version-2)
+- [What changed in version 2.1](#what-changed-in-version-21)
 - [For developers](#for-developers)
 - [Support](#support)
 - [License](#license)
@@ -40,7 +41,8 @@ if you are coming from version 1.
   the ZATCA submission. Claudion4Saudi provides the documents and buttons; without
   zatca_erpgulf an Advance Sales Invoice cannot be submitted.
 
-Tested on:
+Version 2.0 was tested on the versions below. The ledger entries added in version 2.1 have
+not been tested yet.
 
 | | Frappe | ERPNext | Python | zatca_erpgulf |
 |---|---|---|---|---|
@@ -71,10 +73,21 @@ for it by that name before it handles advance payments.
 1. Open a submitted Sales Order.
 2. Choose **Create > Advance Sales Invoice**. A new Advance Sales Invoice opens, filled in from
    the order: customer, amount, items, tax and a reference to the order.
-3. Set the amount received, the account it was paid into, and the cheque or reference number
+3. Set **Paid Amount**, the account it was paid into, and the cheque or reference number
    and date.
-4. Complete the tax row (see [Known limitation](#known-limitation)).
-5. Save and submit.
+4. Save and submit.
+
+**Paid Amount is the amount before tax.** It starts as the order's total before tax. For a
+part advance, lower it. On save, the items and the tax are scaled to it and the tax is added
+on top:
+
+| Order | Paid Amount entered | Invoice shows |
+|---|---|---|
+| 1,000 + 150 VAT | 1,000 | Items 1,000, VAT 150, total 1,150 |
+| 1,000 + 150 VAT | 200 | Items 200, VAT 30, total 230 |
+
+Paid Amount cannot be more than the order's total before tax. The tax row's Type and
+"Add or Deduct" are filled in automatically.
 
 If ZATCA is enabled for the company, the invoice is sent to ZATCA on submit. The result is
 shown in the **Zatca Status** field and the badge on the form. If the submission did not go
@@ -109,19 +122,52 @@ and you want one Sales Invoice per payment term.
 On the Sales Order, the payment schedule must add up to the order's grand total, or the order
 cannot be saved.
 
-## Known limitation
+## Ledger entries
 
-**The tax row must be completed by hand before an Advance Sales Invoice made from the
-Create button can be saved.**
+Posting to the ledger is switched on per company, by filling in **Default Advance Received
+Account** on the Company (Accounts tab). ERPNext only offers accounts of type Receivable
+under Liabilities for that field.
 
-The tax row is copied from the Sales Order, where its Type is normally "On Net Total". The
-tax table of an advance invoice does not accept that type, and its "Add or Deduct" column is
-mandatory. Before saving, set on each tax row:
+**While that field is empty, nothing is posted**: the Advance Sales Invoice is a tax document
+for ZATCA only, and the money is recorded separately, as before version 2.1.
 
-- **Type**: "On Paid Amount"
-- **Add or Deduct**: "Add"
+With the account set:
 
-This is the same on version 15 and version 16.
+**When an Advance Sales Invoice is submitted** (200 + 30 VAT received):
+
+| Account | Debit | Credit |
+|---|---|---|
+| Bank or cash (Account Paid To) | 230 | |
+| Advance received, against the Sales Order | | 200 |
+| VAT | | 30 |
+
+The Sales Order's Advance Paid goes up by 230. Cancelling the document reverses all of it.
+
+**On the final Sales Invoice**, the advance appears under **Get Advances Received**, next to
+any Payment Entries and Journal Entries. When the invoice is submitted:
+
+| Account | Debit | Credit |
+|---|---|---|
+| Advance received | 200 | |
+| VAT | 30 | |
+| Debtors, against the invoice | | 230 |
+
+So the customer owes the invoice total less the advance, and the advance account is cleared.
+If only part of an advance is allocated, each amount is reduced in the same proportion, and
+the rest stays available for another invoice of the same order. Cancelling the Sales Invoice
+reverses these entries.
+
+Points to know:
+
+- **Do not also record the same money with a Payment Entry.** With ledger posting on, the
+  Advance Sales Invoice is the receipt.
+- **Two tables on the final invoice.** Get Advances Received does the accounting. Fetch
+  Advance Sales Invoice fills the table ZATCA reads. Use both.
+- An Advance Sales Invoice that is allocated on a submitted Sales Invoice cannot be cancelled
+  until that invoice is cancelled.
+- Ledger posting works in the company currency only.
+- An Advance Sales Invoice submitted before the account was set has no ledger entries and is
+  not offered under Get Advances Received.
 
 ## Upgrading from version 1
 
@@ -179,13 +225,32 @@ Fixed in version 2:
 - Posting time is filled in on version 16. Without it, the ZATCA submission of an advance
   invoice failed.
 
+## What changed in version 2.1
+
+Adapted from a contribution by Usman
+([pull request #1](https://github.com/ERPGulf/claudion4saudi/pull/1)).
+
+- **Paid Amount is now the amount before tax.** Before 2.1 it was pre-filled with the order's
+  grand total including tax. Draft Advance Sales Invoices made before 2.1 must have their
+  Paid Amount corrected before they are saved again.
+- Part advances: items and tax are scaled to Paid Amount, so the amounts sent to ZATCA are
+  those of the advance, not of the whole order.
+- The tax row is completed automatically, so the form saves without editing it.
+- Optional ledger entries, Sales Order advance tracking and set-off on the final Sales
+  Invoice. See [Ledger entries](#ledger-entries).
+- The app now replaces the Sales Invoice class (`override_doctype_class`). Only one app on a
+  site can do that, so it cannot be combined with another app that replaces it too.
+
+Not taken from the contribution: the filter that hid Payment Entries whose remarks did not
+name the Sales Order, and the replacement of an ERPNext function for the whole bench.
+
 ## For developers
 
 ```
 claudion4saudi/
-  hooks.py                          form scripts, the ZATCA submit hook, fixtures
+  hooks.py                          form scripts, Sales Invoice class, the ZATCA submit hook, fixtures
   advance_sales_invoice_.py         builds an Advance Sales Invoice from a Sales Order
-  advance_in_sales_invoice.py       helpers for advances on a Sales Invoice (not active in hooks)
+  advance_in_sales_invoice.py       Sales Invoice class: offers advance invoices, sets them off on submit
   patch.py                          get_advance_sales_invoices (Fetch button)
   deposit_invoice/                  Partial Invoice from a Sales Order
   fixtures/custom_field.json        the fields this app adds

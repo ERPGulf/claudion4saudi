@@ -25,6 +25,12 @@ doctype_js = {
     ],
 }
 
+# Lets a Sales Invoice use an Advance Sales Invoice under "Get Advances Received" and set
+# it off on submit. Only one app on a site can replace the Sales Invoice class.
+override_doctype_class = {
+    "Sales Invoice": "claudion4saudi.advance_in_sales_invoice.CustomSalesInvoice",
+}
+
 doc_events = {
     "Advance Sales Invoice": {
         "on_submit": "zatca_erpgulf.zatca_erpgulf.advance_payment.zatca_background_on_submit",
