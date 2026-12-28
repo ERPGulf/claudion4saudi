@@ -1,5 +1,9 @@
 # Claudion4Saudi
 
+**Functional guide for consultants**, with flowcharts and screenshots:
+[English](docs/functional-guide.md) | [العربية](docs/functional-guide.ar.md)
+
+
 ZATCA advance payment invoices for ERPNext in Saudi Arabia.
 
 When a customer pays in advance against a Sales Order, Saudi e-invoicing rules require a tax
