@@ -1,7 +1,7 @@
 # Claudion4Saudi
 
 **Functional guide for consultants**, with flowcharts and screenshots:
-[English](docs/functional-guide.md) | [العربية](docs/functional-guide.ar.md)
+[English](claudion4saudi/docs/functional-guide.md) | [العربية](claudion4saudi/docs/functional-guide.ar.md)
 
 
 ZATCA advance payment invoices for ERPNext in Saudi Arabia.
