@@ -99,8 +99,8 @@ def get_payment_entry(
     # Paid Amount is the amount BEFORE tax. It starts as the order's total before tax and
     # the user lowers it for a part advance. Adapted from a contribution by Usman
     # (pull request #1 on ERPGulf/claudion4saudi).
-    pe.paid_amount = flt(doc.total)
-    order_total = flt(doc.total)
+    pe.paid_amount = flt(doc.get("net_total") or doc.total)
+    order_total = flt(doc.get("net_total") or doc.total)
     proportion_ratio = flt(pe.paid_amount) / order_total if order_total > 0 else 1.0
     proportional_total_taxes = flt(doc.get("total_taxes_and_charges")) * proportion_ratio
     pe.received_amount = received_amount
@@ -147,13 +147,13 @@ def get_payment_entry(
             "item_name": item.item_name,	
             "delivery_date": item.delivery_date,
             "qty": item.qty,
-            "rate": item.rate,
-            "amount": flt(item.amount) * proportion_ratio,
+            "rate": item.get("net_rate") or item.rate,
+            "amount": flt(item.net_amount) * proportion_ratio,
             "actual_qty": item.actual_qty,
             "item_tax_template": item.item_tax_template,
             "net_amount": flt(item.net_amount) * proportion_ratio,
             "uom": item.uom,
-            "base_amount": flt(item.base_amount) * proportion_ratio,
+            "base_amount": flt(item.get("base_net_amount") or item.base_amount) * proportion_ratio,
         })
 
     if not pe.get("taxes"):

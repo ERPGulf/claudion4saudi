@@ -114,7 +114,7 @@ class AdvanceSalesInvoice(AccountsController):
 			return
 
 		sales_order = frappe.get_doc("Sales Order", sales_order_ref.reference_name)
-		order_total = flt(sales_order.total)  # items, before tax
+		order_total = flt(sales_order.get("net_total") or sales_order.total)  # before tax, after discount
 		if order_total <= 0:
 			return
 
@@ -140,9 +140,9 @@ class AdvanceSalesInvoice(AccountsController):
 			if not rows:
 				continue
 			so_item = rows.pop(0) if len(rows) > 1 else rows[0]
-			item.amount = flt(flt(so_item.amount) * ratio, precision)
+			item.amount = flt(flt(so_item.net_amount) * ratio, precision)
 			item.net_amount = flt(flt(so_item.net_amount) * ratio, precision)
-			item.base_amount = flt(flt(so_item.base_amount) * ratio, precision)
+			item.base_amount = flt(flt(so_item.get("base_net_amount") or so_item.base_amount) * ratio, precision)
 			matched.append(item)
 
 		# Rounding: the item amounts must add up to exactly the amount received.
