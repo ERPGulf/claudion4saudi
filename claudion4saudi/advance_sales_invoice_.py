@@ -167,7 +167,7 @@ def get_payment_entry(
             "tax_amount_after_discount_amount": tax.tax_amount_after_discount_amount,
         })
     pe.total_taxes_and_charges = doc.get("total_taxes_and_charges")
-    if hasattr(tax, "item_wise_tax_detail"):
+    if doc.get("taxes") and hasattr(tax, "item_wise_tax_detail"):
         new_tax.item_wise_tax_detail = tax.item_wise_tax_detail
     pe.unallocated_amount = max(0, paid_amount - grand_total)
 

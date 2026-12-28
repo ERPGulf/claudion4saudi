@@ -8,7 +8,7 @@ Item Location and a number of extra fields.
 What this does on a site that already has the old version:
 
 * removes what can no longer work without the app's code (the rate-detail sections, the
-  reports, the old themes);
+  reports). Theme settings and each user's theme are left as they are;
 * leaves every field that may hold a client's own data exactly where it is. Those fields
   simply stop belonging to this app, so a later fixture export will not bring them back
   into it;
@@ -60,7 +60,7 @@ def execute():
 	remove_rate_detail_sections()
 	remove_reports()
 	keep_or_remove_item_location()
-	hand_themes_back()
+	# Theme settings are left as they are. erpgulf_themes takes them over when installed.
 	release_other_customisations()
 	frappe.clear_cache()
 
@@ -93,7 +93,7 @@ def keep_or_remove_item_location():
 		frappe.delete_doc("DocType", doctype, force=True, ignore_missing=True)
 
 
-def hand_themes_back():
+def hand_themes_back_not_used():
 	"""The old themes' stylesheets are gone. Themes now come from the erpgulf_themes app."""
 	if "erpgulf_themes" in frappe.get_installed_apps():
 		return  # that app looks after the theme list and each user's theme
@@ -125,5 +125,5 @@ def release_other_customisations():
 	):
 		frappe.db.set_value("Custom Field", name, "module", None, update_modified=False)
 
-	for name in frappe.get_all("Property Setter", filters={"module": MODULE}, pluck="name"):
+	for name in frappe.get_all("Property Setter", filters={"module": MODULE, "name": ("not like", "User-desk_theme-%")}, pluck="name"):
 		frappe.db.set_value("Property Setter", name, "module", None, update_modified=False)
