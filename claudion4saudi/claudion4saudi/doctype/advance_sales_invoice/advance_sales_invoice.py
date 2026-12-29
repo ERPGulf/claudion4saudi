@@ -10,6 +10,7 @@ from erpnext.accounts.general_ledger import make_gl_entries, make_reverse_gl_ent
 from erpnext.controllers.accounts_controller import AccountsController
 from erpnext.setup.utils import get_exchange_rate
 from frappe import _
+from frappe.query_builder.functions import Sum
 from frappe.utils import flt
 from frappe.utils.data import get_link_to_form
 
@@ -18,7 +19,25 @@ from frappe.utils.data import get_link_to_form
 # contribution by Usman (pull request #1 on ERPGulf/claudion4saudi).
 
 ADVANCE_ORDER_DOCTYPES = ("Sales Order",)
+def get_advanced_before_tax(sales_order, exclude=None):
+	"""Total before tax of the submitted Advance Sales Invoices of a Sales Order."""
+	advance = frappe.qb.DocType("Advance Sales Invoice")
+	ref = frappe.qb.DocType("Payment Entry Reference")
+	query = (
+		frappe.qb.from_(advance)
+		.inner_join(ref)
+		.on(ref.parent == advance.name)
+		.select(Sum(advance.paid_amount))
+		.where(ref.parenttype == "Advance Sales Invoice")
+		.where(ref.reference_doctype == "Sales Order")
+		.where(ref.reference_name == sales_order)
+		.where(advance.docstatus == 1)
+	)
+	if exclude:
+		query = query.where(advance.name != exclude)
 
+	result = query.run()
+	return flt(result[0][0], 2) if result else 0.0
 
 class AdvanceSalesInvoice(AccountsController):
 	# ------------------------------------------------------------------ validate
@@ -27,6 +46,26 @@ class AdvanceSalesInvoice(AccountsController):
 		self.complete_tax_rows()
 		if self.get("references") and self.get("custom_item") and flt(self.paid_amount):
 			self.calculate_proportional_amounts()
+		self.check_zatca_tax()
+
+	def check_zatca_tax(self):
+		"""The ZATCA XML holds one VAT row, so the form must have exactly one too."""
+		if not frappe.db.get_value("Company", self.company, "custom_zatca_invoice_enabled"):
+			return
+
+		taxes = self.get("taxes") or []
+		if len(taxes) != 1 or taxes[0].charge_type != "On Paid Amount":
+			frappe.throw(
+				"For ZATCA, the tax table must have exactly one VAT row. Add shipping or other "
+				"charges as an item in the Sales Order. For no VAT, use a 0% VAT row."
+			)
+
+		category = self.get("custom_zatca_tax_category")
+		if category and category != "Standard" and flt(taxes[0].rate) > 0:
+			frappe.throw(
+				f"Zatca Tax Category is {category}, so the tax rate must be 0, but it is "
+				f"{taxes[0].rate}. Use a Sales Order with 0% VAT, or set the category to Standard."
+			)
 
 	# AccountsController is the base class because it builds ledger entries. Its print and
 	# save helpers are written for sales and purchase documents, so they are switched off.
@@ -79,6 +118,13 @@ class AdvanceSalesInvoice(AccountsController):
 					"Paid Amount is the amount before tax. It cannot be more than the total before tax of {0}, which is {1}."
 				).format(sales_order.name, frappe.format_value(order_total, {"fieldtype": "Currency"}))
 			)
+		already_advanced = get_advanced_before_tax(sales_order.name, self.name)
+		if already_advanced and paid_amount + already_advanced - order_total > 0.01:
+			frappe.throw(
+				_("{0} already has advances of {1} before tax. Paid Amount cannot be more than {2}.").format(
+					sales_order.name, already_advanced, max(flt(order_total - already_advanced, precision), 0)
+				)
+			)
 		ratio = paid_amount / order_total
 
 		# Items. Rows are matched to the order by item code, in order, so an item that
@@ -113,28 +159,29 @@ class AdvanceSalesInvoice(AccountsController):
 				item.rate = flt(flt(item.amount) / flt(item.qty), 9)
 
 		# Taxes, matched to the order's tax rows by account and position.
+		source_rate = flt(self.source_exchange_rate) or 1
+		running_total = paid_amount
 		order_taxes = {f"{tax.account_head}_{idx}": tax for idx, tax in enumerate(sales_order.get("taxes") or [])}
 		for idx, tax in enumerate(self.get("taxes") or []):
 			so_tax = order_taxes.get(f"{tax.account_head}_{idx}")
 			if not so_tax:
 				continue
+			if so_tax.charge_type == "On Net Total":
+				tax_amount = paid_amount * flt(so_tax.rate) / 100
+			else:
+				# Fixed charges and "On Previous Row" taxes: take the same share of the order's amount.
+				tax_amount = flt(so_tax.tax_amount_after_discount_amount or so_tax.tax_amount) * ratio
 			tax.tax_amount = float(
-				Decimal(str(paid_amount * flt(so_tax.rate) / 100)).quantize(
-					Decimal("0.01"), rounding=ROUND_HALF_UP
-				)
+				Decimal(str(flt(tax_amount, 9))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 			)
-			tax.base_tax_amount = tax.tax_amount
-			tax.total = flt(flt(so_tax.total) * ratio, precision)
-			tax.base_total = flt(flt(so_tax.base_total) * ratio, precision)
-			if so_tax.get("tax_amount_after_discount_amount"):
-				tax.tax_amount_after_discount_amount = flt(
-					flt(so_tax.tax_amount_after_discount_amount) * ratio, precision
-				)
+			tax.base_tax_amount = flt(tax.tax_amount * source_rate, precision)
+			running_total = flt(running_total + tax.tax_amount, precision)
+			tax.total = running_total
+			tax.base_total = flt(running_total * source_rate, precision)
 
 		total_tax = flt(sum(flt(tax.tax_amount) for tax in self.get("taxes") or []), precision)
 		grand_total = flt(paid_amount + total_tax, precision)
 
-		source_rate = flt(self.source_exchange_rate) or 1
 		target_rate = flt(self.target_exchange_rate) or 1
 
 		self.total = paid_amount
@@ -305,6 +352,15 @@ class AdvanceSalesInvoice(AccountsController):
 
 	def make_advance_payment_ledger_entries(self, cancel=False):
 		"""Lets the Sales Order show the advance in its Advance Paid."""
+		if cancel:
+			frappe.db.set_value(
+				"Advance Payment Ledger Entry",
+				{"voucher_type": self.doctype, "voucher_no": self.name},
+				"delinked",
+				1,
+			)
+			return
+
 		company_currency = erpnext.get_company_currency(self.company)
 		currency = self.paid_from_account_currency or company_currency
 		meta = frappe.get_meta("Advance Payment Ledger Entry")
@@ -313,7 +369,8 @@ class AdvanceSalesInvoice(AccountsController):
 			if ref.reference_doctype not in ADVANCE_ORDER_DOCTYPES or not flt(ref.allocated_amount):
 				continue
 
-			amount = flt(ref.allocated_amount) * (-1 if cancel else 1)
+			# ERPNext stores money received from a customer as a negative amount.
+			amount = -flt(ref.allocated_amount)
 			doc = frappe.new_doc("Advance Payment Ledger Entry")
 			doc.company = self.company
 			doc.voucher_type = self.doctype
@@ -322,7 +379,7 @@ class AdvanceSalesInvoice(AccountsController):
 			doc.against_voucher_no = ref.reference_name
 			doc.amount = amount
 			doc.currency = currency
-			doc.event = "Cancel" if cancel else "Submit"
+			doc.event = "Submit"
 			if meta.has_field("base_amount"):
 				doc.base_amount = amount
 			if meta.has_field("exchange_rate"):

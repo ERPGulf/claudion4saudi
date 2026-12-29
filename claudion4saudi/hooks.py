@@ -33,6 +33,7 @@ override_doctype_class = {
 
 doc_events = {
     "Advance Sales Invoice": {
+        "before_cancel": "zatca_erpgulf.zatca_erpgulf.validations.before_save",
         "on_submit": "zatca_erpgulf.zatca_erpgulf.advance_payment.zatca_background_on_submit",
     },
 }

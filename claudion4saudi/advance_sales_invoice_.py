@@ -4,8 +4,12 @@ from erpnext.accounts.doctype.payment_entry.payment_entry import allocate_open_p
 from erpnext.accounts.party import get_party_account
 from erpnext.accounts.doctype.bank_account.bank_account import get_party_bank_account
 import frappe
+from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
+from claudion4saudi.claudion4saudi.doctype.advance_sales_invoice.advance_sales_invoice import (
+    get_advanced_before_tax,
+)
 
 @frappe.whitelist()
 def get_payment_entry(
@@ -99,8 +103,11 @@ def get_payment_entry(
     # Paid Amount is the amount BEFORE tax. It starts as the order's total before tax and
     # the user lowers it for a part advance. Adapted from a contribution by Usman
     # (pull request #1 on ERPGulf/claudion4saudi).
-    pe.paid_amount = flt(doc.get("net_total") or doc.total)
+    # Earlier advances of the same order are taken off first.
     order_total = flt(doc.get("net_total") or doc.total)
+    pe.paid_amount = flt(order_total - get_advanced_before_tax(dn), 2)
+    if pe.paid_amount <= 0:
+        frappe.throw(_("{0} is already fully advanced.").format(dn))
     proportion_ratio = flt(pe.paid_amount) / order_total if order_total > 0 else 1.0
     proportional_total_taxes = flt(doc.get("total_taxes_and_charges")) * proportion_ratio
     pe.received_amount = received_amount

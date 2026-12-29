@@ -101,6 +101,8 @@ def get_advance_sales_invoices(sales_order):
     if not sales_order:
         frappe.throw(_("Sales Order is required"))
 
+    from claudion4saudi.advance_in_sales_invoice import get_zatca_amount_left
+
     # Step 1: Get matching Advance Sales Invoice names
     invoice_names = frappe.db.sql(
         """
@@ -119,14 +121,18 @@ def get_advance_sales_invoices(sales_order):
     results = []
     for row in invoice_names:
         doc = frappe.get_doc("Advance Sales Invoice", row.name)
+        amount_left = get_zatca_amount_left(doc.name)
+        if amount_left <= 0.005:
+            continue  # earlier invoices already used all of it
 
         results.append(
             {
                 "name": doc.name,
                 "grand_total": doc.grand_total,
+                "amount_left": amount_left,
                 "posting_date": doc.posting_date,
                 "posting_time": doc.posting_time,
-                "custom_uuid": doc.custom_uuid,  # <- Make sure this field exists in your DocType
+                "custom_uuid": doc.custom_uuid,
             }
         )
 

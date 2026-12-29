@@ -18,7 +18,7 @@ frappe.ui.form.on("Sales Invoice", {
                         let child = frm.add_child("custom_advances_copy");
                         child.reference_name = row.name;
                         child.difference_posting_date= row.posting_date;
-                        child.advance_amount = row.grand_total;
+                        child.advance_amount = row.amount_left;
                         child.posting_time = row.posting_time;
                         child.uuid = row.custom_uuid;  // <- this pulls UUID from advance invoice
                     });
