@@ -79,6 +79,9 @@ def get_payment_entry(
     )
 
     pe = frappe.new_doc("Advance Sales Invoice")
+    for field in ("custom_zatca_tax_category", "custom_exemption_reason_code"):
+        if doc.get(field):
+            pe.set(field, doc.get(field))
     pe.payment_type = payment_type
     pe.company = doc.company
     pe.cost_center = doc.get("cost_center")

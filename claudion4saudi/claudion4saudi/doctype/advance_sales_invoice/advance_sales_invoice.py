@@ -46,8 +46,15 @@ class AdvanceSalesInvoice(AccountsController):
 		self.complete_tax_rows()
 		if self.get("references") and self.get("custom_item") and flt(self.paid_amount):
 			self.calculate_proportional_amounts()
-		self.check_zatca_tax()
 
+		self.set_tax_exemption_reason()
+		self.check_zatca_tax()
+	def set_tax_exemption_reason(self):
+		"""Keep the reason only for "Not subject to VAT" advances, so other prints do not show it."""
+		if self.get("custom_exemption_reason_code") == "VATEX-SA-OOS":
+			self.custom_tax_exemption_reason = self.get("custom_tax_exemption_reason") or "Not subject to VAT"
+		else:
+			self.custom_tax_exemption_reason = None
 	def check_zatca_tax(self):
 		"""The ZATCA XML holds one VAT row, so the form must have exactly one too."""
 		if not frappe.db.get_value("Company", self.company, "custom_zatca_invoice_enabled"):
@@ -65,6 +72,11 @@ class AdvanceSalesInvoice(AccountsController):
 			frappe.throw(
 				f"Zatca Tax Category is {category}, so the tax rate must be 0, but it is "
 				f"{taxes[0].rate}. Use a Sales Order with 0% VAT, or set the category to Standard."
+			)
+		if (not category or category == "Standard") and flt(taxes[0].rate) == 0:
+			frappe.throw(
+				"The VAT rate is 0%, so Zatca Tax Category cannot be Standard. Choose Zero Rated, "
+				"Exempted or Not subject to VAT, and the Exemption Reason Code."
 			)
 
 	# AccountsController is the base class because it builds ledger entries. Its print and

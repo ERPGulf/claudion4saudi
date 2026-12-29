@@ -10,17 +10,24 @@ from frappe.contacts.doctype.address.address import get_company_address
 
 @frappe.whitelist()
 def get_payment_schedule_query(doctype, txt, searchfield, start, page_len, filters):
-    return frappe.db.sql("""SELECT payment_term
-FROM `tabPayment Schedule` ps
-WHERE ps.parent = '{0}'
-  AND ps.payment_term IS NOT NULL 
-  AND NOT EXISTS (
-      SELECT 1 
-      FROM `tabSales Invoice` si left join `tabSales Invoice Item` sit on sit.parent=si.name
-      WHERE si.custom_sales_order_payment_term = ps.payment_term and sit.sales_order=ps.parent
-  ) order by ps.idx
-		""".format(filters.get("parent")))
-
+        return frappe.db.sql(
+        """
+        SELECT payment_term
+        FROM `tabPayment Schedule` ps
+        WHERE ps.parent = %s
+          AND ps.payment_term IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM `tabSales Invoice` si
+              LEFT JOIN `tabSales Invoice Item` sit ON sit.parent = si.name
+              WHERE si.docstatus < 2
+                AND si.custom_sales_order_payment_term = ps.payment_term
+                AND sit.sales_order = ps.parent
+          )
+        ORDER BY ps.idx
+        """,
+        (filters.get("parent"),),
+    )
 
 @frappe.whitelist()
 def make_deposit_invoice(source_name, target_doc=None, ignore_permissions=False):
