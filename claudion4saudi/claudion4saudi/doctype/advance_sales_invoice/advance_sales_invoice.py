@@ -73,6 +73,7 @@ class AdvanceSalesInvoice(AccountsController):
 				f"Zatca Tax Category is {category}, so the tax rate must be 0, but it is "
 				f"{taxes[0].rate}. Use a Sales Order with 0% VAT, or set the category to Standard."
 			)
+			
 		if (not category or category == "Standard") and flt(taxes[0].rate) == 0:
 			frappe.throw(
 				"The VAT rate is 0%, so Zatca Tax Category cannot be Standard. Choose Zero Rated, "
