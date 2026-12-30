@@ -34,19 +34,6 @@ frappe.ui.form.on("Sales Order", {
       );
     }
   },
-  validate: function (frm) {
-    // Calculate the sum of payment amounts in the payment_schedule table
-    let total_payment = 0;
-    frm.doc.payment_schedule.forEach((row) => {
-      total_payment += row.payment_amount;
-    });
-    // Check if the sum of payment amounts matches the grand total
-    if (total_payment !== frm.doc.grand_total) {
-      frappe.throw(
-        `The sum of Payment Amounts in Payment Schedule must be ${frm.doc.grand_total} but it is ${total_payment}.`
-      );
-    }
-  },
 });
 frappe.ui.form.on("Payment Schedule", {
   payment_amount: calculate_pers,
