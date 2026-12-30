@@ -80,6 +80,7 @@ class AdvanceSalesInvoice(AccountsController):
 				"Exempted or Not subject to VAT, and the Exemption Reason Code."
 			)
 
+
 	# AccountsController is the base class because it builds ledger entries. Its print and
 	# save helpers are written for sales and purchase documents, so they are switched off.
 	def before_print(self, settings=None):
